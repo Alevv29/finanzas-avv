@@ -1,0 +1,20 @@
+import {useEffect,useState} from 'react'
+import {supabase} from './supabase'
+import {eventosIngresos,hoyPeru} from './RecurrentesResumen'
+import {obtenerTipoCambioActivo,formatearMoneda} from './tipoCambio'
+const fmt=n=>formatearMoneda(n,'PEN')
+const prestamo=x=>String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase()==='prestamo'
+async function leer(tabla,configurar){let filas=[];for(let i=0;;i+=500){const {data,error}=await configurar(supabase.from(tabla).select('*')).order('id').range(i,i+499);if(error)throw error;filas.push(...data);if(data.length<500)return filas}}
+export default function IngresosPlan({mes,porcentajes}){
+ const [estado,setEstado]=useState({mes:null}),[revision,setRevision]=useState(0)
+ useEffect(()=>{let activo=true;setEstado({mes,loading:true});(async()=>{try{
+ const inicio=mes+'-01';const [y,m]=mes.split('-').map(Number);const fin=new Date(Date.UTC(y,m,1)).toISOString().slice(0,10);const hoy=hoyPeru();
+ const [mov,ing,cob]=await Promise.all([leer('movimientos',q=>q.eq('tipo','ingreso').gte('fecha',inicio).lt('fecha',fin).lte('fecha',hoy)),leer('ingresos_recurrentes',q=>q),leer('ingresos_recurrentes_cobros',q=>q.gte('fecha_programada',inicio).lt('fecha_programada',fin))]);
+ const reales=mov.filter(x=>!prestamo(x.categoria));const pendientes=mes<hoy.slice(0,7)?[]:eventosIngresos(ing,cob,mes).filter(x=>x.estado==='PENDIENTE'&&x.g.activo&&!prestamo(x.g.categoria));
+ let tasa=null;if(pendientes.some(x=>x.moneda==='USD')){try{tasa=(await obtenerTipoCambioActivo()).valor}catch{}}
+ function sumar(lista,proyectado){let total=0,faltantes=0;for(const x of lista){const monto=Number(x.monto);const cambio=x.moneda==='PEN'?1:x.moneda==='USD'?Number(proyectado?tasa:x.tipo_cambio):0;if(!Number.isFinite(monto)||!Number.isFinite(cambio)||cambio<=0){faltantes++;continue}total+=monto*cambio}return {total,faltantes}}
+ const real=sumar(reales,false),pend=sumar(pendientes,true);if(activo)setEstado({mes,real,pend,tasa});
+ }catch(e){if(activo)setEstado({mes,error:e.message||'No se pudieron cargar los ingresos'})}})();return()=>{activo=false}},[mes,revision]);
+ const nombres=['Necesidades','Estilo de vida','Ahorro / inversión'];const colores=['#2563eb','#d97706','#16a34a'];
+ return <section style={{borderTop:'1px solid #e5e7eb',marginTop:20,paddingTop:16}}><div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8}}><h4>Distribución de ingresos del mes</h4><button type="button" onClick={()=>setRevision(x=>x+1)}>Actualizar</button></div>{estado.mes!==mes||estado.loading?<p>Cargando ingresos...</p>:estado.error?<p role="alert">{estado.error}</p>:<><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(140px,1fr))',gap:10}}>{[['Recibido',estado.real.total,estado.real.faltantes],['Por cobrar',estado.pend.total,estado.pend.faltantes],['Proyectado',estado.real.total+estado.pend.total,estado.real.faltantes+estado.pend.faltantes]].map(([n,v,f])=><div key={n} style={{background:'#f5f3ff',padding:12,borderRadius:8}}><small>{n}</small><h3>{f?'Incompleto':fmt(v)}</h3></div>)}</div>{(estado.real.faltantes+estado.pend.faltantes)>0&&<p role="alert">Hay ingresos sin tipo de cambio válido. No se muestra un total incompleto como definitivo.</p>}{porcentajes&&<div style={{overflowX:'auto'}}><table style={{width:'100%',marginTop:12,textAlign:'right'}}><thead><tr><th style={{textAlign:'left'}}>Grupo</th><th>Real</th><th>Proyectado</th></tr></thead><tbody>{nombres.map((n,i)=><tr key={n}><td style={{textAlign:'left',color:colores[i],padding:'10px 0'}}>{n} ({porcentajes[i]}%)</td><td>{estado.real.faltantes?'—':fmt(estado.real.total*porcentajes[i]/100)}</td><td>{estado.real.faltantes+estado.pend.faltantes?'—':fmt((estado.real.total+estado.pend.total)*porcentajes[i]/100)}</td></tr>)}</tbody></table></div>}<small>Asignaciones brutas, todavía no descuentan gastos ni obligaciones. Los ingresos USD recibidos usan su tasa histórica; los pendientes usan la tasa activa{estado.tasa?` (${estado.tasa} PEN/USD)`:''}. No se incluyen préstamos identificados por categoría. Los meses cerrados no proyectan cobros pendientes.</small></>}</section>
+}

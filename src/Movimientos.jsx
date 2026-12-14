@@ -1,3 +1,4 @@
+import ClasificarHistoricos from './ClasificarHistoricos'
 import { Link } from 'react-router-dom'
 import IngresosFijos from './IngresosFijos'
 import GastosFijos from './GastosFijos'
@@ -8,21 +9,25 @@ import { supabase } from './supabase'
 import { obtenerTipoCambioActivo, formatearMoneda } from './tipoCambio'
 
 import { CATEGORIAS_GASTO, opcionesGasto, normalizarCategoria } from './categoriasGasto'
+const GRUPOS = { NECESIDADES: 'Necesidades', ESTILO_VIDA: 'Estilo de vida', AHORRO_INVERSION: 'Ahorro / inversión' }
+const sugerirGrupo = c => ['Entretenimiento','Suscripciones'].includes(c) ? 'ESTILO_VIDA' : ['Alimentación','Comisiones bancarias','Educación','Intereses financieros','Salud','Servicios','Transporte'].includes(c) ? 'NECESIDADES' : ''
 const CATEGORIAS_INGRESO = ['Sueldo', 'Negocio', 'Inversiones', 'Préstamo', 'Otros']
 
 function HistorialMovimientos() {
+  const [historicos,setHistoricos]=useState(false)
   const [comisiones,setComisiones]=useState(null)
   const [movimientos, setMovimientos] = useState([])
   const [cuentas, setCuentas] = useState([])
   const [cotizacion, setCotizacion] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [filtroGrupo,setFiltroGrupo] = useState('')
   const [filtroActivo, setFiltroActivo] = useState('Todos')
   
   const [modalAbierto, setModalAbierto] = useState(false)
   const [guardando, setGuardando] = useState(false)
   
   const fechaHoy = new Date().toISOString().split('T')[0]
-  const estadoInicial = { id: null, tipo: 'gasto', monto: '', descripcion: '', categoria: 'Otros', fecha: fechaHoy, cuenta_id: '', moneda: 'PEN', tipo_cambio: null }
+  const estadoInicial = { id: null, tipo: 'gasto', monto: '', descripcion: '', categoria: 'Otros', grupo_financiero: '', fecha: fechaHoy, cuenta_id: '', moneda: 'PEN', tipo_cambio: null }
   const [formData, setFormData] = useState(estadoInicial)
 
   useEffect(() => {
@@ -69,7 +74,7 @@ function HistorialMovimientos() {
 
   const handleAbrirModal = (mov = null) => {
     if (mov) {
-      setFormData(mov)
+      setFormData({...mov, grupo_financiero: mov.grupo_financiero || ''})
     } else {
       setFormData(estadoInicial)
     }
@@ -90,10 +95,11 @@ function HistorialMovimientos() {
       if (!Number.isFinite(monto) || monto <= 0) throw new Error('Monto inválido')
       const tasa = monedaForm === 'USD' ? Number(tasaForm) : 1
       if (!Number.isFinite(tasa) || tasa <= 0 || tasa >= 100) throw new Error('Configura el tipo de cambio primero')
+      if (formData.tipo === 'gasto' && !GRUPOS[formData.grupo_financiero]) throw new Error('Selecciona una distribución financiera')
       const payload = { usuario_id: user.id, tipo: formData.tipo, monto,
         descripcion: formData.descripcion, categoria: formData.tipo === 'gasto' ? normalizarCategoria(formData.categoria) : formData.categoria,
         fecha: formData.fecha, cuenta_id: formData.cuenta_id || null,
-        moneda: monedaForm, tipo_cambio: tasa }
+        moneda: monedaForm, tipo_cambio: tasa, grupo_financiero: formData.tipo === 'gasto' ? formData.grupo_financiero : null }
       const { error } = await supabase.rpc('avv_guardar_movimiento', { p_id: formData.id || null, p_datos: payload })
       if (error) throw error
       await fetchDatos()
@@ -114,6 +120,7 @@ function HistorialMovimientos() {
   const incompletos = movimientos.some(m => equivalente(m) === null)
 
   const movimientosFiltrados = movimientos.filter(m => {
+    if (filtroGrupo && (m.tipo !== 'gasto' || (filtroGrupo === 'SIN_CLASIFICAR' ? !!m.grupo_financiero : m.grupo_financiero !== filtroGrupo))) return false
     if (filtroActivo === 'Todos') return true
     if (filtroActivo === 'Ingresos') return m.tipo === 'ingreso'
     if (filtroActivo === 'Gastos') return m.tipo === 'gasto'
@@ -146,6 +153,26 @@ function HistorialMovimientos() {
             margin-top: 10px !important;
           }
         }
+        .mov-dialog { max-height: 94dvh !important; }
+        .mov-dialog > div:first-child { padding: 14px 20px !important; }
+        .mov-form { min-height:0; }
+        .mov-form input, .mov-form select { min-width:0; box-sizing:border-box; }
+        .mov-form select { width:100%; }
+        .mov-grupos { border:0; padding:0; margin:0 0 10px; min-width:0; }
+        .mov-grupos legend { font-size:13px; font-weight:600; margin-bottom:5px; }
+        .mov-grupos-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+        .mov-grupo { display:flex; align-items:center; justify-content:center; gap:5px; padding:9px 5px; border:1px solid #d1d5db; border-radius:8px; font-size:12px; text-align:center; cursor:pointer; min-height:40px; box-sizing:border-box; }
+        .mov-grupo input { margin:0; flex-shrink:0; accent-color:var(--grupo-color); }
+        .mov-grupo[data-selected="true"] { border-color:var(--grupo-color); color:var(--grupo-color); font-weight:600; }
+        .mov-footer { position:sticky; bottom:0; background:white; padding:12px 0; border-top:1px solid #e5e7eb; z-index:2; }
+        body.dark-theme .mov-footer { background:#211a30; border-color:#2d243e; }
+        @media(max-width:480px) {
+          .mov-overlay { padding:8px !important; }
+          .mov-dialog > div:first-child { padding:12px !important; }
+          .mov-form { padding:0 12px !important; }
+          .mov-grupo { flex-direction:column; gap:3px; padding:6px 3px; font-size:11px; }
+          .mov-form input[type=text] { padding-left:6px !important; padding-right:6px !important; }
+        }
         body.dark-theme .acciones-mov { border-top-color: #2d243e !important; }
       `}</style>
 
@@ -155,7 +182,8 @@ function HistorialMovimientos() {
           <h2 style={{ fontSize: '28px', fontWeight: 'bold', color: '#111827', margin: '0 0 5px 0' }}>Movimientos</h2>
           <p style={{ color: '#6b7280', margin: 0 }}>Historial de ingresos y gastos</p>
         </div>
-        <div style={{ display: 'flex', gap: '10px' }}>
+        <div style={{ display: 'flex', gap: '10px', flexWrap:'wrap' }}>
+          <button onClick={()=>setHistoricos(true)} style={{padding:'10px',border:'1px solid #6d28d9',borderRadius:8,color:'#6d28d9',background:'transparent'}}>Clasificar pendientes</button>
           <button style={{ backgroundColor: 'white', color: '#374151', border: '1px solid #d1d5db', padding: '10px 15px', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: '500' }}>
             <Download size={18} /> Exportar
           </button>
@@ -165,6 +193,7 @@ function HistorialMovimientos() {
         </div>
       </div>
 
+      {historicos && <ClasificarHistoricos cerrar={()=>setHistoricos(false)} actualizar={fetchDatos} />}
       {incompletos && <p role="alert">Totales parciales: hay movimientos USD sin cotización histórica.</p>}
       {/* Resumen Superior */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '20px', marginBottom: '30px' }}>
@@ -199,6 +228,7 @@ function HistorialMovimientos() {
         </select>
       </div>
 
+      <label style={{display:'block',marginBottom:15}}>Distribución financiera <select value={filtroGrupo} onChange={e=>setFiltroGrupo(e.target.value)}><option value="">Todos los grupos</option>{Object.entries(GRUPOS).map(([k,v])=><option key={k} value={k}>{v}</option>)}<option value="SIN_CLASIFICAR">Sin clasificar</option></select></label>
       {/* Lista de Movimientos */}
       <div style={{ backgroundColor: 'white', borderRadius: '12px', border: '1px solid #e5e7eb', overflow: 'hidden' }}>
         {movimientosFiltrados.length === 0 ? (
@@ -215,7 +245,8 @@ function HistorialMovimientos() {
                 <div style={{ flex: 1, minWidth: '150px' }}>
                   <h4 style={{ margin: '0 0 4px 0', fontSize: '15px', fontWeight: '600', color: '#1f2937' }}>{mov.descripcion}</h4>
                   <div style={{ fontSize: '13px', color: '#6b7280', display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
-                    {mov.categoria} • {formatearFecha(mov.fecha)} 
+                    {mov.categoria} • {formatearFecha(mov.fecha)}
+                    {mov.tipo === 'gasto' && <span style={{padding:'3px 8px',borderRadius:8,border:'1px solid currentColor',color:({NECESIDADES:'#2563eb',ESTILO_VIDA:'#b45309',AHORRO_INVERSION:'#15803d'})[mov.grupo_financiero] || '#6b7280'}}>{GRUPOS[mov.grupo_financiero] || 'Sin clasificar'}</span>} 
                     {mov.cuentas?.nombre && (
                       <span style={{ backgroundColor: '#f3f4f6', padding: '2px 6px', borderRadius: '4px', fontSize: '11px', marginLeft: '5px' }}>
                         💳 {mov.cuentas.nombre}
@@ -247,8 +278,8 @@ function HistorialMovimientos() {
 
       {/* MODAL "NUEVO / EDITAR MOVIMIENTO" */}
       {modalAbierto && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000, padding: '20px' }}>
-          <div style={{ backgroundColor: 'white', borderRadius: '16px', width: '100%', maxWidth: '400px', maxHeight: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }}>
+        <div className="mov-overlay" style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000, padding: '20px' }}>
+          <div className="mov-dialog" style={{ backgroundColor: 'white', borderRadius: '16px', width: '100%', maxWidth: '580px', maxHeight: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }}>
             
             <div style={{ padding: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 'bold', color: '#111827' }}>
@@ -259,12 +290,12 @@ function HistorialMovimientos() {
               </button>
             </div>
 
-            <form onSubmit={handleGuardar} style={{ padding: '0 20px 20px 20px', overflowY: 'auto' }}>
+            <form className="mov-form" onSubmit={handleGuardar} style={{ padding: '0 20px 0', overflowY: 'auto' }}>
               
-              <div style={{ display: 'flex', gap: '10px', marginBottom: '20px' }}>
+              <div style={{ display: 'flex', gap: '10px', marginBottom: '12px' }}>
                 <button
                   type="button"
-                  onClick={() => setFormData({ ...formData, tipo: 'ingreso', categoria: CATEGORIAS_INGRESO[0] })}
+                  onClick={() => setFormData({ ...formData, tipo: 'ingreso', categoria: CATEGORIAS_INGRESO[0], grupo_financiero: '' })}
                   style={{
                     flex: 1, padding: '10px', borderRadius: '8px', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', cursor: 'pointer', transition: 'all 0.2s',
                     backgroundColor: formData.tipo === 'ingreso' ? 'white' : 'white',
@@ -277,7 +308,7 @@ function HistorialMovimientos() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setFormData({ ...formData, tipo: 'gasto', categoria: CATEGORIAS_GASTO[0] })}
+                  onClick={() => setFormData({ ...formData, tipo: 'gasto', categoria: CATEGORIAS_GASTO[0], grupo_financiero: sugerirGrupo(CATEGORIAS_GASTO[0]) })}
                   style={{
                     flex: 1, padding: '10px', borderRadius: '8px', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', cursor: 'pointer', transition: 'all 0.2s',
                     backgroundColor: formData.tipo === 'gasto' ? '#ef4444' : 'white',
@@ -290,12 +321,12 @@ function HistorialMovimientos() {
                 </button>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginBottom: '15px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginBottom: '10px' }}>
                 <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>Descripción *</label>
                 <input required value={formData.descripcion} onChange={e => setFormData({...formData, descripcion: e.target.value})} placeholder="ej. Almuerzo trabajo" style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', outline: 'none' }} />
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '15px', marginBottom: '15px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.25fr)', gap: '10px', marginBottom: '10px' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
                   <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>Monto ({monedaForm}) *</label>
                   <input type="number" step="0.01" min="0.01" required value={formData.monto} onChange={e => setFormData({...formData, monto: e.target.value})} placeholder="0.00" style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', outline: 'none' }} />
@@ -308,16 +339,20 @@ function HistorialMovimientos() {
                 </div>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginBottom: '15px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginBottom: '10px' }}>
                 <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>Categoría</label>
-                <select value={formData.tipo === 'gasto' ? normalizarCategoria(formData.categoria) : formData.categoria} onChange={e => setFormData({...formData, categoria: e.target.value})} style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #a855f7', fontSize: '14px', backgroundColor: 'white', color: '#374151', outline: 'none' }}>
+                <select value={formData.tipo === 'gasto' ? normalizarCategoria(formData.categoria) : formData.categoria} onChange={e => setFormData({...formData, categoria: e.target.value, grupo_financiero: formData.tipo === 'gasto' ? sugerirGrupo(e.target.value) : ''})} style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #a855f7', fontSize: '14px', backgroundColor: 'white', color: '#374151', outline: 'none' }}>
                   {opcionesCategoria.map(cat => (
                     <option key={cat} value={cat}>{cat}</option>
                   ))}
                 </select>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginBottom: '15px' }}>
+              {formData.tipo === 'gasto' && <fieldset className="mov-grupos">
+                <legend>Distribución financiera *</legend>
+                <div className="mov-grupos-grid">{Object.entries(GRUPOS).map(([k,v])=><label key={k} className="mov-grupo" data-selected={formData.grupo_financiero===k} style={{'--grupo-color':({NECESIDADES:'#2563eb',ESTILO_VIDA:'#b45309',AHORRO_INVERSION:'#15803d'})[k]}}><input type="radio" name="grupo_financiero" required checked={formData.grupo_financiero===k} onChange={()=>setFormData(prev=>({...prev,grupo_financiero:k}))}/><span>{v}</span></label>)}</div>
+              </fieldset>}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginBottom: '10px' }}>
                 <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>Tarjeta (opcional)</label>
                 <select value={formData.cuenta_id || ''} onChange={e => setFormData({...formData, cuenta_id: e.target.value, moneda: cuentas.find(c => c.id === e.target.value)?.moneda || 'PEN', tipo_cambio: null})} style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', backgroundColor: 'white', color: '#374151', outline: 'none' }}>
                   <option value="">Ninguna</option>
@@ -330,7 +365,7 @@ function HistorialMovimientos() {
               {!cuentaForm && <label>Moneda <select value={monedaForm} onChange={e => setFormData({...formData, moneda: e.target.value, tipo_cambio: null})}><option value="PEN">Soles</option><option value="USD">Dólares</option></select></label>}
               {monedaForm === 'USD' && <div style={{margin: '15px 0'}}><label>Tipo de cambio (PEN por USD)<input type="number" min="0.000001" max="99.999999" step="0.000001" required value={tasaForm || ''} onChange={e => setFormData({...formData, tipo_cambio: e.target.value})}/></label><p>Equivalente: {tasaForm ? formatearSoles(Number(formData.monto || 0) * Number(tasaForm)) : 'Sin cotización'}</p></div>}
 
-              <div style={{ display: 'flex', gap: '15px' }}>
+              <div className="mov-footer" style={{ display: 'flex', gap: '10px' }}>
                 <button type="button" onClick={() => setModalAbierto(false)} style={{ flex: 1, padding: '10px', backgroundColor: 'white', border: '1px solid #d1d5db', borderRadius: '8px', cursor: 'pointer', color: '#374151', fontWeight: '500', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px' }}>
                   <X size={16} /> Cancelar
                 </button>
