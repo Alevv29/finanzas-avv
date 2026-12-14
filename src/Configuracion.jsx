@@ -1,3 +1,4 @@
+import PerfilFinanciero from './PerfilFinanciero'
 import { useState, useEffect } from 'react'
 import { Settings, User, Save, CheckCircle2 } from 'lucide-react'
 import { supabase } from './supabase'
@@ -256,6 +257,7 @@ export default function Configuracion() {
         )}
 
       </form>
+      <PerfilFinanciero />
     </div>
   )
 }
