@@ -1,13 +1,20 @@
+import { Link } from 'react-router-dom'
+import IngresosFijos from './IngresosFijos'
+import GastosFijos from './GastosFijos'
+import FechaPeruInput, {fechaPeru} from './FechaPeruInput'
 import { useState, useEffect } from 'react'
 import { Plus, Download, ArrowDownCircle, ArrowUpCircle, X, Check, Edit2, Trash2 } from 'lucide-react'
 import { supabase } from './supabase'
+import { obtenerTipoCambioActivo, formatearMoneda } from './tipoCambio'
 
-const CATEGORIAS_GASTO = ['Alimentación', 'Transporte', 'Educación', 'Pago de tarjeta', 'Pago deuda', 'Entretenimiento', 'Salud', 'Otros']
+import { CATEGORIAS_GASTO, opcionesGasto, normalizarCategoria } from './categoriasGasto'
 const CATEGORIAS_INGRESO = ['Sueldo', 'Negocio', 'Inversiones', 'Préstamo', 'Otros']
 
-export default function Movimientos() {
+function HistorialMovimientos() {
+  const [comisiones,setComisiones]=useState(null)
   const [movimientos, setMovimientos] = useState([])
   const [cuentas, setCuentas] = useState([])
+  const [cotizacion, setCotizacion] = useState(null)
   const [loading, setLoading] = useState(true)
   const [filtroActivo, setFiltroActivo] = useState('Todos')
   
@@ -15,11 +22,12 @@ export default function Movimientos() {
   const [guardando, setGuardando] = useState(false)
   
   const fechaHoy = new Date().toISOString().split('T')[0]
-  const estadoInicial = { id: null, tipo: 'gasto', monto: '', descripcion: '', categoria: 'Otros', fecha: fechaHoy, cuenta_id: '', notas: '' }
+  const estadoInicial = { id: null, tipo: 'gasto', monto: '', descripcion: '', categoria: 'Otros', fecha: fechaHoy, cuenta_id: '', moneda: 'PEN', tipo_cambio: null }
   const [formData, setFormData] = useState(estadoInicial)
 
   useEffect(() => {
     fetchDatos()
+    obtenerTipoCambioActivo().then(c => setCotizacion(c.valor)).catch(console.warn)
   }, [])
 
   const fetchDatos = async () => {
@@ -27,7 +35,7 @@ export default function Movimientos() {
     const { data: { user } } = await supabase.auth.getUser()
     
     if (user) {
-      const [resMovs, resCuentas] = await Promise.all([
+      const [resMovs, resCuentas, resComisiones] = await Promise.all([
         supabase
           .from('movimientos')
           .select('*, cuentas(nombre)')
@@ -36,9 +44,11 @@ export default function Movimientos() {
           .order('id', { ascending: false }),
         supabase
           .from('cuentas')
-          .select('id, nombre, tipo, entidad, saldo') 
-          .eq('usuario_id', user.id)
+          .select('id, nombre, tipo, entidad, saldo, moneda') 
+          .eq('usuario_id', user.id),
+        supabase.from('transferencias').select('movimiento_comision_id').eq('usuario_id',user.id).eq('estado','CONFIRMADA')
       ])
+      setComisiones(resComisiones.error?null:new Set((resComisiones.data||[]).map(x=>x.movimiento_comision_id)))
       
       if (resMovs.error) {
         console.error("Error al cargar movimientos:", resMovs.error)
@@ -55,11 +65,7 @@ export default function Movimientos() {
     return new Intl.NumberFormat('es-PE', { style: 'currency', currency: 'PEN' }).format(monto || 0)
   }
 
-  const formatearFecha = (fechaString) => {
-    const fecha = new Date(fechaString + 'T00:00:00')
-    const opciones = { day: '2-digit', month: 'short', year: 'numeric' }
-    return fecha.toLocaleDateString('es-PE', opciones).replace('.', '')
-  }
+  const formatearFecha = fechaPeru
 
   const handleAbrirModal = (mov = null) => {
     if (mov) {
@@ -70,80 +76,42 @@ export default function Movimientos() {
     setModalAbierto(true)
   }
 
+  const cuentaForm = cuentas.find(c => c.id === formData.cuenta_id)
+  const monedaForm = cuentaForm?.moneda || formData.moneda || 'PEN'
+  const tasaForm = formData.tipo_cambio || cotizacion
+
   const handleGuardar = async (e) => {
     e.preventDefault()
     setGuardando(true)
-    
-    const { data: { user } } = await supabase.auth.getUser()
-    const montoNumerico = parseFloat(formData.monto)
-    
-    const payload = {
-      usuario_id: user.id,
-      tipo: formData.tipo,
-      monto: montoNumerico,
-      descripcion: formData.descripcion,
-      categoria: formData.categoria,
-      fecha: formData.fecha,
-      cuenta_id: formData.cuenta_id || null
-    }
-
-    if (formData.id) {
-      const { error: errorUpdate } = await supabase.from('movimientos').update(payload).eq('id', formData.id)
-      if (errorUpdate) {
-        alert("Error al editar el movimiento: " + errorUpdate.message)
-        setGuardando(false)
-        return
-      }
-    } else {
-      const { error: errorInsert } = await supabase.from('movimientos').insert([payload])
-      if (errorInsert) {
-        console.error("Detalle del error:", errorInsert)
-        alert("Error al guardar en Supabase: " + errorInsert.message)
-        setGuardando(false)
-        return
-      }
-
-      if (formData.cuenta_id) {
-        const cuentaSeleccionada = cuentas.find(c => c.id === formData.cuenta_id)
-        if (cuentaSeleccionada) {
-          let nuevoSaldo = Number(cuentaSeleccionada.saldo || 0)
-          if (formData.tipo === 'gasto') {
-            nuevoSaldo = cuentaSeleccionada.tipo === 'credito' ? nuevoSaldo + montoNumerico : nuevoSaldo - montoNumerico
-          } else if (formData.tipo === 'ingreso') {
-            nuevoSaldo = cuentaSeleccionada.tipo === 'credito' ? nuevoSaldo - montoNumerico : nuevoSaldo + montoNumerico
-          }
-          await supabase.from('cuentas').update({ saldo: nuevoSaldo }).eq('id', formData.cuenta_id)
-        }
-      }
-    }
-
-    await fetchDatos() 
-    setModalAbierto(false)
-    setGuardando(false)
-    setFormData(estadoInicial)
+    try {
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) throw new Error('Inicia sesión')
+      const monto = Number(formData.monto)
+      if (!Number.isFinite(monto) || monto <= 0) throw new Error('Monto inválido')
+      const tasa = monedaForm === 'USD' ? Number(tasaForm) : 1
+      if (!Number.isFinite(tasa) || tasa <= 0 || tasa >= 100) throw new Error('Configura el tipo de cambio primero')
+      const payload = { usuario_id: user.id, tipo: formData.tipo, monto,
+        descripcion: formData.descripcion, categoria: formData.tipo === 'gasto' ? normalizarCategoria(formData.categoria) : formData.categoria,
+        fecha: formData.fecha, cuenta_id: formData.cuenta_id || null,
+        moneda: monedaForm, tipo_cambio: tasa }
+      const { error } = await supabase.rpc('avv_guardar_movimiento', { p_id: formData.id || null, p_datos: payload })
+      if (error) throw error
+      await fetchDatos()
+      setModalAbierto(false)
+      setFormData(estadoInicial)
+    } catch (error) { alert(error.message) }
+    finally { setGuardando(false) }
   }
 
   const handleEliminar = async (mov) => {
-    if (window.confirm('¿Estás seguro de eliminar este movimiento?')) {
-      if (mov.cuenta_id) {
-        const cuentaSeleccionada = cuentas.find(c => c.id === mov.cuenta_id)
-        if (cuentaSeleccionada) {
-          let saldoRestaurado = Number(cuentaSeleccionada.saldo || 0)
-          const montoNum = Number(mov.monto)
-          
-          if (mov.tipo === 'gasto') {
-            saldoRestaurado = cuentaSeleccionada.tipo === 'credito' ? saldoRestaurado - montoNum : saldoRestaurado + montoNum
-          } else {
-            saldoRestaurado = cuentaSeleccionada.tipo === 'credito' ? saldoRestaurado + montoNum : saldoRestaurado - montoNum
-          }
-          await supabase.from('cuentas').update({ saldo: saldoRestaurado }).eq('id', mov.cuenta_id)
-        }
-      }
-      
-      await supabase.from('movimientos').delete().eq('id', mov.id)
-      fetchDatos()
-    }
+    if (!window.confirm('¿Eliminar este movimiento y revertir su efecto en el saldo?')) return
+    const { error } = await supabase.rpc('avv_eliminar_movimiento', { p_id: mov.id })
+    if (error) alert(error.message)
+    else await fetchDatos()
   }
+
+  const equivalente = m => m.moneda === 'USD' ? (Number(m.tipo_cambio) > 0 ? Number(m.monto) * Number(m.tipo_cambio) : null) : Number(m.monto)
+  const incompletos = movimientos.some(m => equivalente(m) === null)
 
   const movimientosFiltrados = movimientos.filter(m => {
     if (filtroActivo === 'Todos') return true
@@ -152,10 +120,10 @@ export default function Movimientos() {
     return true
   })
 
-  const totalIngresos = movimientos.filter(m => m.tipo === 'ingreso').reduce((acc, curr) => acc + Number(curr.monto), 0)
-  const totalGastos = movimientos.filter(m => m.tipo === 'gasto').reduce((acc, curr) => acc + Number(curr.monto), 0)
+  const totalIngresos = movimientos.filter(m => m.tipo === 'ingreso').reduce((acc, curr) => acc + (equivalente(curr) ?? 0), 0)
+  const totalGastos = movimientos.filter(m => m.tipo === 'gasto').reduce((acc, curr) => acc + (equivalente(curr) ?? 0), 0)
 
-  const opcionesCategoria = formData.tipo === 'gasto' ? CATEGORIAS_GASTO : CATEGORIAS_INGRESO
+  const opcionesCategoria = formData.tipo === 'gasto' ? opcionesGasto(formData.categoria) : CATEGORIAS_INGRESO
 
   if (loading) return <div style={{ padding: '40px' }}>Cargando tus datos...</div>
 
@@ -197,6 +165,7 @@ export default function Movimientos() {
         </div>
       </div>
 
+      {incompletos && <p role="alert">Totales parciales: hay movimientos USD sin cotización histórica.</p>}
       {/* Resumen Superior */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '20px', marginBottom: '30px' }}>
         <div style={{ backgroundColor: '#ecfdf5', border: '1px solid #a7f3d0', padding: '20px', borderRadius: '12px' }}>
@@ -256,17 +225,18 @@ export default function Movimientos() {
                 </div>
 
                 <div style={{ fontSize: '16px', fontWeight: 'bold', color: mov.tipo === 'gasto' ? '#ef4444' : '#10b981', textAlign: 'right' }}>
-                  {mov.tipo === 'gasto' ? '-' : ''}{formatearSoles(mov.monto)}
+                  {mov.tipo === 'gasto' ? '-' : ''}{formatearMoneda(mov.monto, mov.moneda || 'PEN')}
                 </div>
 
                 {/* Contenedor de Acciones (Botones) */}
                 <div className="acciones-mov" style={{ display: 'flex', gap: '15px', marginLeft: '25px' }}>
+                  {!comisiones ? <span>Protección sin verificar</span> : comisiones.has(mov.id) ? <Link to="/transferencias">Comisión protegida</Link> : <>
                   <button onClick={() => handleAbrirModal(mov)} style={{ background: 'none', border: 'none', color: '#9ca3af', cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
                     <Edit2 size={18} />
                   </button>
                   <button onClick={() => handleEliminar(mov)} style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', display: 'flex', alignItems: 'center' }}>
                     <Trash2 size={18} />
-                  </button>
+                  </button></>}
                 </div>
 
               </div>
@@ -327,20 +297,20 @@ export default function Movimientos() {
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '15px', marginBottom: '15px' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                  <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>Monto *</label>
-                  <input type="number" step="0.01" required value={formData.monto} onChange={e => setFormData({...formData, monto: e.target.value})} placeholder="0.00" style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', outline: 'none' }} />
+                  <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>Monto ({monedaForm}) *</label>
+                  <input type="number" step="0.01" min="0.01" required value={formData.monto} onChange={e => setFormData({...formData, monto: e.target.value})} placeholder="0.00" style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', outline: 'none' }} />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', position: 'relative' }}>
                   <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>Fecha *</label>
                   <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                    <input type="date" required value={formData.fecha} onChange={e => setFormData({...formData, fecha: e.target.value})} style={{ width: '100%', padding: '10px 12px', paddingRight: '35px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', outline: 'none', boxSizing: 'border-box' }} />
+                    <FechaPeruInput required value={formData.fecha} onChange={v => setFormData(prev=>({...prev, fecha:v}))}/>
                   </div>
                 </div>
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginBottom: '15px' }}>
                 <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>Categoría</label>
-                <select value={formData.categoria} onChange={e => setFormData({...formData, categoria: e.target.value})} style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #a855f7', fontSize: '14px', backgroundColor: 'white', color: '#374151', outline: 'none' }}>
+                <select value={formData.tipo === 'gasto' ? normalizarCategoria(formData.categoria) : formData.categoria} onChange={e => setFormData({...formData, categoria: e.target.value})} style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #a855f7', fontSize: '14px', backgroundColor: 'white', color: '#374151', outline: 'none' }}>
                   {opcionesCategoria.map(cat => (
                     <option key={cat} value={cat}>{cat}</option>
                   ))}
@@ -349,18 +319,16 @@ export default function Movimientos() {
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginBottom: '15px' }}>
                 <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>Tarjeta (opcional)</label>
-                <select value={formData.cuenta_id} onChange={e => setFormData({...formData, cuenta_id: e.target.value})} style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', backgroundColor: 'white', color: '#374151', outline: 'none' }}>
+                <select value={formData.cuenta_id || ''} onChange={e => setFormData({...formData, cuenta_id: e.target.value, moneda: cuentas.find(c => c.id === e.target.value)?.moneda || 'PEN', tipo_cambio: null})} style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', backgroundColor: 'white', color: '#374151', outline: 'none' }}>
                   <option value="">Ninguna</option>
                   {cuentas.map(cuenta => (
-                    <option key={cuenta.id} value={cuenta.id}>{cuenta.nombre} ({cuenta.entidad})</option>
+                    <option key={cuenta.id} value={cuenta.id}>{cuenta.nombre} ({cuenta.entidad} · {cuenta.moneda || 'PEN'})</option>
                   ))}
                 </select>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginBottom: '25px' }}>
-                <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>Notas</label>
-                <input value={formData.notas} onChange={e => setFormData({...formData, notas: e.target.value})} placeholder="Opcional" style={{ padding: '10px 12px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', outline: 'none' }} />
-              </div>
+              {!cuentaForm && <label>Moneda <select value={monedaForm} onChange={e => setFormData({...formData, moneda: e.target.value, tipo_cambio: null})}><option value="PEN">Soles</option><option value="USD">Dólares</option></select></label>}
+              {monedaForm === 'USD' && <div style={{margin: '15px 0'}}><label>Tipo de cambio (PEN por USD)<input type="number" min="0.000001" max="99.999999" step="0.000001" required value={tasaForm || ''} onChange={e => setFormData({...formData, tipo_cambio: e.target.value})}/></label><p>Equivalente: {tasaForm ? formatearSoles(Number(formData.monto || 0) * Number(tasaForm)) : 'Sin cotización'}</p></div>}
 
               <div style={{ display: 'flex', gap: '15px' }}>
                 <button type="button" onClick={() => setModalAbierto(false)} style={{ flex: 1, padding: '10px', backgroundColor: 'white', border: '1px solid #d1d5db', borderRadius: '8px', cursor: 'pointer', color: '#374151', fontWeight: '500', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px' }}>
@@ -378,4 +346,8 @@ export default function Movimientos() {
 
     </div>
   )
+}
+export default function Movimientos(){
+ const [vista,setVista]=useState('historial');
+ return <><nav style={{display:'flex',gap:8,flexWrap:'wrap',padding:'20px 30px 0'}}>{[['historial','Historial'],['gastos','Gastos fijos'],['ingresos','Ingresos fijos'],['pagos','Control de pagos'],['cobros','Control de cobros']].map(([id,n])=><button key={id} onClick={()=>setVista(id)} style={{padding:'10px 16px',border:0,borderRadius:8,cursor:'pointer',background:vista===id?'#6d28d9':'#f3f4f6',color:vista===id?'white':'#374151'}}>{n}</button>)}</nav>{vista==='historial'?<HistorialMovimientos/>:<div style={{padding:'0 30px',maxWidth:1200,margin:'auto'}}>{['ingresos','cobros'].includes(vista)?<IngresosFijos key={vista} vista={vista}/>:<GastosFijos key={vista} vista={vista}/>}</div>}</>
 }

@@ -1,12 +1,24 @@
 import { useState, useEffect } from 'react'
 import { Settings, User, Save, CheckCircle2 } from 'lucide-react'
 import { supabase } from './supabase'
+import { actualizarTipoCambioAutomatico } from './tipoCambio'
 
 export default function Configuracion() {
   const [loading, setLoading] = useState(true)
   const [guardando, setGuardando] = useState(false)
   const [mensaje, setMensaje] = useState({ texto: '', tipo: '' })
   
+  const [cotizacion, setCotizacion] = useState(null)
+  const [actualizando, setActualizando] = useState(false)
+  const [errorCambio, setErrorCambio] = useState('')
+  const actualizarCambio = async () => {
+    setActualizando(true)
+    setErrorCambio('')
+    try { setCotizacion(await actualizarTipoCambioAutomatico()) }
+    catch (error) { setErrorCambio(error.message || 'No se pudo actualizar la cotización') }
+    finally { setActualizando(false) }
+  }
+
   // Estado combinado para el formulario
   const [formData, setFormData] = useState({
     nombre_completo: '',
@@ -14,6 +26,8 @@ export default function Configuracion() {
     ingresos_mensuales: '',
     meta_ahorro: '',
     moneda: 'S/',
+    modo_tipo_cambio: 'AUTOMATICO',
+    tipo_cambio_manual: '',
     mostrar_ahorros: true
   })
 
@@ -34,12 +48,15 @@ export default function Configuracion() {
         .single()
       
       if (!error && data) {
+        if (data.tipo_cambio_automatico) setCotizacion({ valor: data.tipo_cambio_automatico, fecha: data.fecha_tipo_cambio, fuente: data.fuente_tipo_cambio })
         setFormData({
           nombre_completo: data.nombre_completo || '',
           email: user.email,
           ingresos_mensuales: data.ingresos_mensuales || '',
           meta_ahorro: data.meta_ahorro || '',
           moneda: data.moneda || 'S/',
+          modo_tipo_cambio: data.modo_tipo_cambio || 'AUTOMATICO',
+          tipo_cambio_manual: data.tipo_cambio_manual ?? '',
           mostrar_ahorros: data.mostrar_ahorros !== false // true por defecto
         })
       } else {
@@ -57,12 +74,25 @@ export default function Configuracion() {
     
     const { data: { user } } = await supabase.auth.getUser()
     
+    if (!user) {
+      setMensaje({ texto: 'Debes iniciar sesión.', tipo: 'error' })
+      setGuardando(false)
+      return
+    }
+    const manual = Number(formData.tipo_cambio_manual)
+    if (formData.modo_tipo_cambio === 'MANUAL' && (!Number.isFinite(manual) || manual <= 0 || manual >= 100)) {
+      setMensaje({ texto: 'Ingresa un tipo de cambio válido.', tipo: 'error' })
+      setGuardando(false)
+      return
+    }
     const payload = {
       id: user.id, // Requerido porque la tabla perfiles usa el id del auth como Primary Key
       nombre_completo: formData.nombre_completo,
       ingresos_mensuales: parseFloat(formData.ingresos_mensuales) || 0,
       meta_ahorro: parseFloat(formData.meta_ahorro) || 0,
       moneda: formData.moneda,
+      modo_tipo_cambio: formData.modo_tipo_cambio,
+      ...(formData.modo_tipo_cambio === 'MANUAL' ? { tipo_cambio_manual: manual } : {}),
       mostrar_ahorros: formData.mostrar_ahorros
     }
 
@@ -187,6 +217,28 @@ export default function Configuracion() {
               </div>
               <span style={{ fontSize: '15px', color: '#111827' }}>Mostrar ahorros en el dashboard</span>
             </div>
+
+            <section style={{ border: '1px solid #e5e7eb', borderRadius: 12, padding: 20, display: 'grid', gap: 12 }}>
+              <h3 style={{ margin: 0 }}>Tipo de cambio USD / PEN</h3>
+              <label htmlFor="modo-cambio">Modo de conversión</label>
+              <select id="modo-cambio" value={formData.modo_tipo_cambio} onChange={e => setFormData(prev => ({...prev, modo_tipo_cambio: e.target.value}))} style={{padding:12,borderRadius:8,border:'1px solid #d1d5db'}}>
+                <option value="AUTOMATICO">Automático</option>
+                <option value="MANUAL">Manual</option>
+              </select>
+              {formData.modo_tipo_cambio === 'MANUAL' && <>
+                <label htmlFor="cambio-manual">Soles por 1 dólar</label>
+                <input id="cambio-manual" type="number" min="0.000001" max="99.999999" step="0.000001" required value={formData.tipo_cambio_manual} onChange={e => setFormData(prev => ({...prev,tipo_cambio_manual:e.target.value}))} style={{padding:12,borderRadius:8,border:'1px solid #d1d5db'}} />
+              </>}
+              <div style={{background:'#eff6ff',padding:14,borderRadius:8,color:'#1e40af'}}>
+                <strong>Última cotización automática: {cotizacion ? `S/ ${Number(cotizacion.valor).toFixed(4)}` : 'Sin cotización'}</strong>
+                {cotizacion?.fecha && <p>Fecha: {new Date(cotizacion.fecha).toLocaleString('es-PE')}</p>}
+                {cotizacion?.fuente && <small>Fuente: {cotizacion.fuente}</small>}
+                <p style={{fontSize:13}}>Cotización referencial; puede diferir de la de tu banco.</p>
+              </div>
+              <button type="button" disabled={actualizando || guardando} onClick={actualizarCambio} style={{padding:12,border:0,borderRadius:8,background:'#2563eb',color:'white',cursor:'pointer'}}>{actualizando ? 'Consultando...' : 'Actualizar cotización automática'}</button>
+              {errorCambio && <p role="alert" style={{color:'#b91c1c'}}>{errorCambio}</p>}
+              <small>Presiona Guardar cambios para aplicar el modo seleccionado.</small>
+            </section>
 
             <button type="submit" disabled={guardando} style={{ width: '100%', backgroundColor: '#6d28d9', color: 'white', padding: '14px', borderRadius: '8px', border: 'none', fontSize: '15px', fontWeight: 'bold', cursor: 'pointer', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', transition: 'opacity 0.2s' }}>
               {guardando ? 'Guardando...' : <><Save size={18} /> Guardar cambios</>}

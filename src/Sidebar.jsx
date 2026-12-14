@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { NavLink } from 'react-router-dom'
-import { LayoutDashboard, CreditCard, ArrowRightLeft, Target, Heart, Calendar, Settings, Moon, Sun, LogOut, Menu, X } from 'lucide-react'
+import { LayoutDashboard, CreditCard, ArrowRightLeft, Repeat, Landmark, PieChart, Target, Heart, Calendar, Settings, Moon, Sun, LogOut, Menu, X, StickyNote } from 'lucide-react'
 import { supabase } from './supabase'
 
 export default function Sidebar() {
@@ -21,8 +21,12 @@ export default function Sidebar() {
     { name: 'Dashboard', path: '/', icon: <LayoutDashboard size={20} /> },
     { name: 'Tarjetas', path: '/tarjetas', icon: <CreditCard size={20} /> },
     { name: 'Movimientos', path: '/movimientos', icon: <ArrowRightLeft size={20} /> },
+    { name: 'Transferencias', path: '/transferencias', icon: <Repeat size={20} /> },
+    { name: 'Cuotas y deudas', path: '/deudas', icon: <Landmark size={20} /> },
+    { name: 'Presupuestos', path: '/presupuestos', icon: <PieChart size={20} /> },
     { name: 'Metas', path: '/metas', icon: <Target size={20} /> },
     { name: 'Lista de Deseos', path: '/deseos', icon: <Heart size={20} /> },
+    { name: 'Notas y recordatorios', path: '/notas', icon: <StickyNote size={20} /> },
     { name: 'Calendario', path: '/calendario', icon: <Calendar size={20} /> },
     { name: 'Configuración', path: '/configuracion', icon: <Settings size={20} /> },
   ]
@@ -53,7 +57,7 @@ export default function Sidebar() {
           </div>
         </div>
 
-        <nav style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '5px', padding: '0 10px' }}>
+        <nav style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '5px', padding: '0 10px', overflowY: 'auto', minHeight: 0 }}>
           {links.map((link) => (
             <NavLink
               key={link.name}

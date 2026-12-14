@@ -1,6 +1,10 @@
+import { fondoTarjeta } from './coloresTarjeta'
+import { Link } from 'react-router-dom'
 import { useState, useEffect } from 'react'
-import { Plus, Edit2, Trash2, Eye, CreditCard, Wallet, PiggyBank, X, Check } from 'lucide-react'
+import { Plus, Edit2, Trash2, Eye, EyeOff, ArrowUpRight, CalendarDays, CreditCard, Wallet, PiggyBank, X, Check } from 'lucide-react'
+import './Tarjetas.css'
 import { supabase } from './supabase'
+import { obtenerTipoCambioActivo, formatearMoneda } from './tipoCambio'
 
 // Paleta de colores basada en tu captura
 const COLORES = ['#8b5cf6', '#3b82f6', '#10b981', '#ef4444', '#f59e0b', '#ec4899', '#14b8a6', '#f97316',
@@ -9,7 +13,11 @@ const COLORES = ['#8b5cf6', '#3b82f6', '#10b981', '#ef4444', '#f59e0b', '#ec4899
 
 export default function Tarjetas() {
   const [cuentas, setCuentas] = useState([])
+  const [oculto, setOculto] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [cambio, setCambio] = useState(null)
+  const [errorCambio, setErrorCambio] = useState('')
+  const [errorGuardar, setErrorGuardar] = useState('')
   
   // Estados para el Modal
   const [modalAbierto, setModalAbierto] = useState(false)
@@ -17,12 +25,13 @@ export default function Tarjetas() {
   const [mostrarDashboard, setMostrarDashboard] = useState(true) // Visual por ahora
   
   // Estado del formulario
-  const estadoInicial = { id: null, tipo: 'credito', nombre: '', entidad: '', linea_credito: '', saldo: '', dia_corte: '', dia_pago: '', color: COLORES[1] }
+  const estadoInicial = { id: null, tipo: 'credito', moneda: 'PEN', nombre: '', entidad: '', linea_credito: '', saldo: '', dia_corte: '', dia_pago: '', color: COLORES[1] }
   const [formData, setFormData] = useState(estadoInicial)
 
   // Cargar datos al entrar
   useEffect(() => {
     fetchCuentas()
+    obtenerTipoCambioActivo().then(setCambio).catch(e => setErrorCambio(e.message))
   }, [])
 
   const fetchCuentas = async () => {
@@ -46,8 +55,9 @@ export default function Tarjetas() {
 
   // Lógica del Formulario (Crear y Editar)
   const handleAbrirModal = (cuenta = null) => {
+    setErrorGuardar('')
     if (cuenta) {
-      setFormData(cuenta) // Editar
+      setFormData({ ...cuenta, moneda: cuenta.moneda || 'PEN' }) // Editar
     } else {
       setFormData(estadoInicial) // Nueva
     }
@@ -56,14 +66,20 @@ export default function Tarjetas() {
 
   const handleGuardar = async (e) => {
     e.preventDefault()
+    setErrorGuardar('')
+    const anterior = cuentas.find(c => c.id === formData.id)
+    if (anterior && (anterior.moneda || 'PEN') !== formData.moneda && !window.confirm('Cambiar la moneda reinterpretará el saldo y la línea de crédito sin convertir sus importes. Los movimientos anteriores no cambiarán. ¿Confirmas?')) return
     setGuardando(true)
+    try {
     
     const { data: { user } } = await supabase.auth.getUser()
     
+    if (!user) throw new Error('Debes iniciar sesión')
     // Preparamos los datos según el tipo
     const payload = {
       usuario_id: user.id,
       tipo: formData.tipo,
+      moneda: formData.moneda,
       nombre: formData.nombre,
       entidad: formData.entidad,
       saldo: parseFloat(formData.saldo) || 0,
@@ -73,17 +89,17 @@ export default function Tarjetas() {
       color: formData.color
     }
 
-    if (formData.id) {
-      // Actualizar existente
-      await supabase.from('cuentas').update(payload).eq('id', formData.id)
-    } else {
-      // Crear nueva
-      await supabase.from('cuentas').insert([payload])
-    }
-
+    const { error } = formData.id
+      ? await supabase.from('cuentas').update(payload).eq('id', formData.id).eq('usuario_id', user.id).select('id').single()
+      : await supabase.from('cuentas').insert([payload]).select('id').single()
+    if (error) throw error
     await fetchCuentas()
     setModalAbierto(false)
-    setGuardando(false)
+    } catch (error) {
+      setErrorGuardar(error.message || 'No se pudo guardar la cuenta')
+    } finally {
+      setGuardando(false)
+    }
   }
 
   const handleEliminar = async (id) => {
@@ -97,153 +113,38 @@ export default function Tarjetas() {
   const tarjetasCredito = cuentas.filter(c => c.tipo === 'credito')
   const cuentasDebito = cuentas.filter(c => c.tipo === 'debito')
   const cuentasAhorro = cuentas.filter(c => c.tipo === 'ahorro')
-  const totalAhorro = cuentasAhorro.reduce((acc, curr) => acc + Number(curr.saldo || 0), 0)
+  const ahorroPEN = cuentasAhorro.filter(c => c.moneda !== 'USD').reduce((a,c) => a + Number(c.saldo || 0), 0)
+  const ahorroUSD = cuentasAhorro.filter(c => c.moneda === 'USD').reduce((a,c) => a + Number(c.saldo || 0), 0)
+  const totalAhorro = ahorroUSD !== 0 && !cambio ? null : ahorroPEN + ahorroUSD * (cambio?.valor || 0)
+  const equivalente = c => c.moneda === 'USD' ? (cambio ? `≈ ${formatearSoles(Number(c.saldo || 0) * cambio.valor)}` : 'Equivalente no disponible') : null
 
   if (loading) return <div style={{ padding: '40px' }}>Cargando tus cuentas...</div>
 
+  const dinero = (v, moneda='PEN') => oculto ? '••••••' : formatearMoneda(v, moneda)
+  const tono = c => /scotia/i.test(c.entidad) ? 1 : /falabella|cmr/i.test(c.entidad+' '+c.nombre) ? 2 : /financiera oh|sip/i.test(c.entidad+' '+c.nombre) ? 0 : c.tipo==='ahorro' ? 1 : 2
+  const renderCuenta = c => {
+    const credito = c.tipo === 'credito', saldo = Number(c.saldo||0), linea = Number(c.linea_credito||0), pct = linea>0 ? saldo/linea*100 : 0
+    const Icon = credito ? CreditCard : c.tipo==='ahorro' ? PiggyBank : Wallet
+    return <article key={c.id} className="avvt-card" style={{background: fondoTarjeta(c.color)}}>
+      <header><div><small>{c.entidad} · {c.moneda||'PEN'}</small><h3>{c.nombre}</h3></div><Icon size={27}/></header>
+      <small>{credito?'Crédito disponible':c.tipo==='ahorro'?'Saldo ahorrado':'Saldo disponible'}</small>
+      <strong className="avvt-amount">{dinero(credito?linea-saldo:saldo,c.moneda||'PEN')}</strong>
+      {!oculto && !credito && equivalente(c) && <small>{equivalente(c)}</small>}
+      {credito && <><div className="avvt-track"><div style={{width:Math.max(0,Math.min(100,pct))+'%'}}/></div><div className="avvt-line"><span>Usado {dinero(saldo,c.moneda||'PEN')}</span><span>{linea>0?pct.toFixed(0)+'%':'Sin línea'}</span></div><div className="avvt-line"><span>Línea {dinero(linea,c.moneda||'PEN')}</span></div><div className="avvt-line"><span><CalendarDays size={14}/> Pago día {c.dia_pago||'—'}</span><span>Corte día {c.dia_corte||'—'}</span></div></>}
+      <footer>{credito && <><Link className="avvt-pay" to={'/transferencias?destino='+c.id}>Pagar tarjeta <ArrowUpRight size={15}/></Link><Link to={'/deudas?tarjeta='+c.id}>Ver compras en cuotas <ArrowUpRight size={14}/></Link></>}<div className="avvt-edit"><button onClick={()=>handleAbrirModal(c)}><Edit2 size={15}/> Editar</button><button aria-label={'Eliminar '+c.nombre} onClick={()=>handleEliminar(c.id)}><Trash2 size={16}/></button></div></footer>
+    </article>
+  }
   return (
-    <div style={{ padding: '30px', maxWidth: '1200px', margin: '0 auto', position: 'relative' }}>
-      
-      {/* Encabezado */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '25px' }}>
-        <div>
-          <h2 style={{ fontSize: '28px', fontWeight: 'bold', color: '#111827', margin: '0 0 5px 0' }}>Cuentas y Tarjetas</h2>
-          <p style={{ color: '#6b7280', margin: 0 }}>Gestiona tus tarjetas y cuentas bancarias</p>
-        </div>
-        <button onClick={() => handleAbrirModal()} style={{ backgroundColor: '#6d28d9', color: 'white', border: 'none', padding: '10px 20px', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 'bold' }}>
-          <Plus size={18} /> Nueva
-        </button>
-      </div>
-
-      {/* Banner Total Ahorros */}
-      <div style={{ backgroundColor: '#dcfce7', color: '#166534', padding: '15px 20px', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '40px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontWeight: '500' }}>
-          <PiggyBank size={20} />
-          <span>Total en cuentas de ahorro</span>
-        </div>
-        <span style={{ fontWeight: 'bold', fontSize: '18px' }}>{formatearSoles(totalAhorro)}</span>
-      </div>
-
-      {/* SECCIÓN: Tarjetas de Crédito */}
-      {tarjetasCredito.length > 0 && (
-        <div style={{ marginBottom: '40px' }}>
-          <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#374151', marginBottom: '15px' }}>Tarjetas de crédito</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '20px' }}>
-            {tarjetasCredito.map(tc => {
-              const porcentajeUsado = tc.linea_credito > 0 ? (tc.saldo / tc.linea_credito) * 100 : 0;
-              return (
-                <div key={tc.id} style={{ backgroundColor: tc.color, borderRadius: '16px', color: 'white', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-                  <div style={{ padding: '20px', flex: 1 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                      <span style={{ fontSize: '12px', opacity: 0.9, textTransform: 'uppercase' }}>{tc.entidad} <span style={{ backgroundColor: 'rgba(255,255,255,0.2)', padding: '2px 6px', borderRadius: '4px', fontSize: '10px' }}>Crédito</span></span>
-                      <CreditCard size={24} style={{ opacity: 0.8 }} />
-                    </div>
-                    <h4 style={{ fontSize: '22px', margin: '10px 0 20px 0' }}>{tc.nombre}</h4>
-                    
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '15px' }}>
-                      <div>
-                        <div style={{ fontSize: '11px', opacity: 0.9 }}>Saldo usado</div>
-                        <div style={{ fontSize: '16px', fontWeight: 'bold' }}>{formatearSoles(tc.saldo)}</div>
-                      </div>
-                      <div>
-                        <div style={{ fontSize: '11px', opacity: 0.9 }}>Línea</div>
-                        <div style={{ fontSize: '16px', fontWeight: 'bold' }}>{formatearSoles(tc.linea_credito)}</div>
-                      </div>
-                    </div>
-
-                    <div style={{ marginBottom: '10px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginBottom: '5px' }}>
-                        <span>Disponible: {formatearSoles(tc.linea_credito - tc.saldo)}</span>
-                        <span>{porcentajeUsado.toFixed(0)}% usado</span>
-                      </div>
-                      <div style={{ height: '6px', backgroundColor: 'rgba(255,255,255,0.3)', borderRadius: '3px' }}>
-                        <div style={{ height: '100%', width: `${Math.min(porcentajeUsado, 100)}%`, backgroundColor: 'white', borderRadius: '3px' }}></div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginTop: '15px', paddingTop: '15px', borderTop: '1px solid rgba(255,255,255,0.2)' }}>
-                      <span>Corte: día {tc.dia_corte || '-'}</span>
-                      <span>Pago: día {tc.dia_pago || '-'}</span>
-                    </div>
-                  </div>
-                  <div style={{ backgroundColor: 'white', padding: '10px', display: 'flex', gap: '10px' }}>
-                    <button onClick={() => handleAbrirModal(tc)} style={{ flex: 1, backgroundColor: '#f3f4f6', border: 'none', padding: '8px', borderRadius: '8px', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '5px', cursor: 'pointer', color: '#4b5563', fontSize: '13px' }}><Edit2 size={16}/> Editar</button>
-                    <button onClick={() => handleEliminar(tc.id)} style={{ backgroundColor: '#fee2e2', border: 'none', padding: '8px 15px', borderRadius: '8px', cursor: 'pointer', color: '#dc2626' }}><Trash2 size={16}/></button>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* SECCIÓN: Cuentas de Débito y Ahorro */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '40px' }}>
-        
-        {/* Débito */}
-        {cuentasDebito.length > 0 && (
-          <div>
-            <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#374151', marginBottom: '15px' }}>Cuentas de débito</h3>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-              {cuentasDebito.map(cd => (
-                <div key={cd.id} style={{ backgroundColor: cd.color, borderRadius: '16px', color: 'white', overflow: 'hidden' }}>
-                  <div style={{ padding: '20px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                      <span style={{ fontSize: '12px', opacity: 0.9 }}>{cd.entidad} <span style={{ backgroundColor: 'rgba(255,255,255,0.2)', padding: '2px 6px', borderRadius: '4px', fontSize: '10px' }}>Débito</span></span>
-                      <Wallet size={24} style={{ opacity: 0.8 }} />
-                    </div>
-                    <h4 style={{ fontSize: '22px', margin: '10px 0 20px 0' }}>{cd.nombre}</h4>
-                    <div>
-                      <div style={{ fontSize: '11px', opacity: 0.9 }}>Saldo disponible</div>
-                      <div style={{ fontSize: '20px', fontWeight: 'bold' }}>{formatearSoles(cd.saldo)}</div>
-                    </div>
-                  </div>
-                  <div style={{ backgroundColor: 'white', padding: '10px', display: 'flex', gap: '10px' }}>
-                    <button onClick={() => handleAbrirModal(cd)} style={{ flex: 1, backgroundColor: '#f3f4f6', border: 'none', padding: '8px', borderRadius: '8px', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '5px', cursor: 'pointer', color: '#4b5563', fontSize: '13px' }}><Edit2 size={16}/> Editar</button>
-                    <button onClick={() => handleEliminar(cd.id)} style={{ backgroundColor: '#fee2e2', border: 'none', padding: '8px 15px', borderRadius: '8px', cursor: 'pointer', color: '#dc2626' }}><Trash2 size={16}/></button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Ahorro */}
-        {cuentasAhorro.length > 0 && (
-          <div>
-            <h3 style={{ fontSize: '18px', fontWeight: 'bold', color: '#374151', marginBottom: '15px' }}>Cuentas de ahorro</h3>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-              {cuentasAhorro.map(ca => (
-                <div key={ca.id} style={{ backgroundColor: ca.color, borderRadius: '16px', color: 'white', overflow: 'hidden' }}>
-                  <div style={{ padding: '20px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                      <span style={{ fontSize: '12px', opacity: 0.9 }}>{ca.entidad} <span style={{ backgroundColor: 'rgba(255,255,255,0.2)', padding: '2px 6px', borderRadius: '4px', fontSize: '10px' }}>Ahorro</span></span>
-                      <PiggyBank size={24} style={{ opacity: 0.8 }} />
-                    </div>
-                    <h4 style={{ fontSize: '22px', margin: '10px 0 20px 0' }}>{ca.nombre}</h4>
-                    <div>
-                      <div style={{ fontSize: '11px', opacity: 0.9 }}>Saldo ahorrado</div>
-                      <div style={{ fontSize: '20px', fontWeight: 'bold' }}>{formatearSoles(ca.saldo)}</div>
-                    </div>
-                  </div>
-                  <div style={{ backgroundColor: 'white', padding: '10px', display: 'flex', gap: '10px' }}>
-                    <button onClick={() => handleAbrirModal(ca)} style={{ flex: 1, backgroundColor: '#f3f4f6', border: 'none', padding: '8px', borderRadius: '8px', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '5px', cursor: 'pointer', color: '#4b5563', fontSize: '13px' }}><Edit2 size={16}/> Editar</button>
-                    <button onClick={() => handleEliminar(ca.id)} style={{ backgroundColor: '#fee2e2', border: 'none', padding: '8px 15px', borderRadius: '8px', cursor: 'pointer', color: '#dc2626' }}><Trash2 size={16}/></button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-      </div>
-
+    <main className="avvt">
+      <header className="avvt-top"><div><small>FINANZAS AVV / CUENTAS</small><h2>Cuentas y tarjetas</h2><p>Gestiona tus cuentas bancarias</p></div><div className="avvt-actions"><button aria-label={oculto?'Mostrar saldos':'Ocultar saldos'} onClick={()=>setOculto(!oculto)}>{oculto?<EyeOff size={18}/>:<Eye size={18}/>}</button><button className="avvt-new" onClick={()=>handleAbrirModal()}><Plus size={18}/> Nueva cuenta</button></div></header>
+      <section className="avvt-summary"><PiggyBank size={25}/><div><small>Total en cuentas de ahorro</small><strong>{oculto?'••••••':totalAhorro===null?'Pendiente de cotización':formatearSoles(totalAhorro)}</strong><small>{dinero(ahorroPEN)} + {dinero(ahorroUSD,'USD')}</small></div><small>{cambio?`USD/PEN ${Number(cambio.valor).toFixed(4)}${cambio.desactualizado?' · Cotización guardada':''}`:errorCambio||'Consultando tipo de cambio…'}</small></section>
+      {[['Tarjetas de crédito',tarjetasCredito],['Cuentas de débito',cuentasDebito],['Cuentas de ahorro',cuentasAhorro]].map(([titulo,items])=><section className="avvt-section" key={titulo}><h3>{titulo} <small>{items.length}</small></h3>{items.length?<div className="avvt-grid">{items.map(renderCuenta)}</div>:<p>No hay cuentas registradas.</p>}</section>)}
       {/* =========================================================
           MODAL DE CREACIÓN / EDICIÓN (Diseño idéntico a captura)
       ========================================================= */}
       {modalAbierto && (
         <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000, padding: '20px' }}>
-          <div style={{ backgroundColor: 'white', borderRadius: '16px', width: '100%', maxWidth: '500px', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }}>
+          <div style={{ backgroundColor: 'white', borderRadius: '16px', width: '100%', maxWidth: '500px', maxHeight: '90vh', overflowY: 'auto', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }}>
             
             {/* Cabecera del Modal */}
             <div style={{ padding: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #f3f4f6' }}>
@@ -294,6 +195,13 @@ export default function Tarjetas() {
                   <input value={formData.entidad} onChange={e => setFormData({...formData, entidad: e.target.value})} placeholder="Ej. FINANCIERA OH" style={{ padding: '10px', borderRadius: '8px', border: '1px solid #d1d5db' }} />
                 </div>
 
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                  <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>Moneda</label>
+                  <select value={formData.moneda} onChange={e => setFormData({...formData, moneda: e.target.value})} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #d1d5db' }}>
+                    <option value="PEN">Soles (PEN)</option>
+                    <option value="USD">Dólares (USD)</option>
+                  </select>
+                </div>
                 {formData.tipo === 'credito' && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
                     <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>Línea de crédito *</label>
@@ -303,7 +211,7 @@ export default function Tarjetas() {
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
                   <label style={{ fontSize: '13px', fontWeight: '500', color: '#374151' }}>
-                    {formData.tipo === 'credito' ? 'Saldo usado' : 'Saldo disponible'}
+                    {formData.tipo === 'credito' ? 'Saldo usado' : 'Saldo disponible'} ({formData.moneda})
                   </label>
                   <input type="number" step="0.01" value={formData.saldo} onChange={e => setFormData({...formData, saldo: e.target.value})} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #d1d5db' }} />
                 </div>
@@ -352,6 +260,7 @@ export default function Tarjetas() {
                 <span style={{ fontSize: '14px', color: '#374151', fontWeight: '500' }}>Mostrar en dashboard</span>
               </div>
 
+              {errorGuardar && <p role="alert" style={{color: '#dc2626'}}>{errorGuardar}</p>}
               {/* Botones de acción Footer */}
               <div style={{ display: 'flex', gap: '15px' }}>
                 <button type="button" onClick={() => setModalAbierto(false)} style={{ flex: 1, padding: '12px', backgroundColor: 'white', border: '1px solid #d1d5db', borderRadius: '8px', cursor: 'pointer', color: '#374151', fontWeight: '500' }}>
@@ -367,6 +276,6 @@ export default function Tarjetas() {
         </div>
       )}
 
-    </div>
+    </main>
   )
 } 

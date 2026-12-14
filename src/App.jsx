@@ -6,10 +6,14 @@ import Login from './Login'
 import Dashboard from './Dashboard'
 import Tarjetas from './Tarjetas'
 import Movimientos from './Movimientos'
+import Transferencias from './Transferencias'
+import Presupuestos from './Presupuestos'
+import Deudas from './Deudas'
 import Metas from './Metas'
 import Deseos from './Deseos'
 import Calendario from './Calendario'
 import Configuracion from './Configuracion'
+import Notas from './Notas'
 
 const VistaTemporal = ({ titulo }) => (
   <div style={{ padding: '40px' }}>
@@ -48,9 +52,13 @@ function App() {
             <Route path="/" element={<Dashboard />} />
             <Route path="/tarjetas" element={<Tarjetas />} />
             <Route path="/movimientos" element={<Movimientos />} />
+            <Route path="/transferencias" element={<Transferencias />} />
+            <Route path="/presupuestos" element={<Presupuestos />} />
+            <Route path="/deudas" element={<Deudas />} />
             <Route path="/metas" element={<Metas />} />
             <Route path="/deseos" element={<Deseos />} />
             <Route path="/calendario" element={<Calendario />} />
+            <Route path="/notas" element={<Notas />} />
             <Route path="/configuracion" element={<Configuracion />} />
             {/* Redirección por defecto si la ruta no existe */}
             <Route path="*" element={<Navigate to="/" />} />

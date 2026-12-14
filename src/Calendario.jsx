@@ -1,3 +1,5 @@
+import {useRecurrentes,eventosMes,eventosIngresos,hoyPeru} from './RecurrentesResumen'
+import {formatearMoneda} from './tipoCambio'
 import { useState, useEffect } from 'react'
 import { ChevronLeft, ChevronRight, AlertCircle, CreditCard, Wallet, PiggyBank } from 'lucide-react'
 import { supabase } from './supabase'
@@ -7,7 +9,8 @@ export default function Calendario() {
   const [loading, setLoading] = useState(true)
   
   // Usamos la fecha actual para el calendario
-  const hoy = new Date()
+  const hoy = new Date(hoyPeru()+'T12:00:00')
+  const recurrentes=useRecurrentes()
   const [mesVisible, setMesVisible] = useState(hoy.getMonth())
   const [anioVisible, setAnioVisible] = useState(hoy.getFullYear())
 
@@ -62,6 +65,8 @@ export default function Calendario() {
     return dias
   }
 
+  const mesClave=`${anioVisible}-${String(mesVisible+1).padStart(2,'0')}`
+  const eventosFijos=[...eventosMes(recurrentes.gastos,recurrentes.pagos,mesClave),...eventosIngresos(recurrentes.ingresosFijos,recurrentes.cobros,mesClave)]
   const grillaDias = generarGrillaMes()
   const diasSemana = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
 
@@ -118,10 +123,13 @@ export default function Calendario() {
         }
       `}</style>
 
+      {recurrentes.error&&<p role="alert">{recurrentes.error}</p>}
+      {recurrentes.loading&&<p>Cargando ingresos y gastos recurrentes...</p>}
+      <p style={{color:"#7c3aed"}}>Morado: gasto pendiente · Verde: ingreso o pago realizado · Gris: pausado u omitido</p>
       {/* Encabezado y Leyenda */}
       <div style={{ marginBottom: '25px' }}>
-        <h2 style={{ fontSize: '28px', fontWeight: 'bold', color: '#111827', margin: '0 0 5px 0' }}>Calendario de Pagos</h2>
-        <p style={{ color: '#6b7280', margin: '0 0 15px 0' }}>Fechas de corte y pago de tus tarjetas</p>
+        <h2 style={{ fontSize: '28px', fontWeight: 'bold', color: '#111827', margin: '0 0 5px 0' }}>Calendario financiero</h2>
+        <p style={{ color: '#6b7280', margin: '0 0 15px 0' }}>Fechas de tarjetas, ingresos y gastos recurrentes</p>
         
         <div style={{ display: 'flex', gap: '20px', fontSize: '13px', color: '#6b7280', alignItems: 'center' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -219,6 +227,7 @@ export default function Calendario() {
                       
                       {/* Eventos del día */}
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        {eventosFijos.filter(p=>Number(p.fecha_programada.slice(-2))===dia).map(p=><div key={p.id} style={{background:p.estado==='OMITIDO'||!p.g.activo&&!['PAGADO','COBRADO'].includes(p.estado)?'#f3f4f6':p.esIngreso||p.estado==='PAGADO'?'#dcfce7':'#ede9fe',color:p.esIngreso||p.estado==='PAGADO'?'#166534':'#6d28d9',padding:5,borderRadius:5,fontSize:11,overflowWrap:'anywhere'}}>{p.esIngreso?'+ ':'− '}{p.g.nombre} · {formatearMoneda(p.monto,p.moneda)}<br/>{p.estado==='COBRADO'?'Cobrado':p.estado==='PAGADO'?'Pagado':p.estado==='OMITIDO'?'Omitido':!p.g.activo?'Pausado':p.proyectado?'Proyectado':'Pendiente'}</div>)}
                         {pagosHoy.map(c => (
                           <div key={`p-${c.id}`} style={{ backgroundColor: '#dcfce7', color: '#16a34a', padding: '4px 6px', borderRadius: '4px', fontSize: '11px', fontWeight: '500', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                             {c.nombre}
@@ -262,7 +271,7 @@ export default function Calendario() {
               </div>
               
               <div style={{ textAlign: 'right' }}>
-                <div style={{ fontSize: '14px', fontWeight: 'bold', color: '#111827' }}>{formatearSoles(cuenta.saldo)}</div>
+                <div style={{ fontSize: '14px', fontWeight: 'bold', color: '#111827' }}>{formatearMoneda(cuenta.saldo,cuenta.moneda||'PEN')}</div>
                 <div style={{ fontSize: '11px', color: '#9ca3af' }}>saldo</div>
               </div>
 
